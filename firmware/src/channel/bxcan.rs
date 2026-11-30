@@ -8,7 +8,7 @@ use can_hal::{BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Fram
 use can_hal_bxcan::{BitTiming, Can, Config};
 use embassy_time::Instant;
 
-use super::{BusError, Channel, FailureCause, Fault, Limits, Mode, Settings};
+use super::{Channel, Fault, Limits, Mode, Settings};
 use crate::board::{CAN_CLOCK_HZ, EmbassyClock};
 
 impl<const N: usize> Channel for Can<EmbassyClock, N> {
@@ -37,42 +37,24 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
     }
 
     async fn next_event(&self) -> Event<Frame, Instant> {
-        match Can::next_event(self).await {
-            Event::Received(received) => {
-                let at = *received.timestamp();
-                Event::Received(Timestamped::new(Frame::Can(received.into_frame()), at))
-            }
-            Event::Transmitted { id, outcome } => Event::Transmitted { id, outcome },
-            Event::BusStateChanged(state) => Event::BusStateChanged(state),
+        loop {
+            return match Can::next_event(self).await {
+                Event::Received(received) => {
+                    let at = *received.timestamp();
+                    Event::Received(Timestamped::new(Frame::Can(received.into_frame()), at))
+                }
+                Event::Transmitted { id, outcome } => Event::Transmitted { id, outcome },
+                Event::BusStateChanged(state) => Event::BusStateChanged(state),
+                Event::ErrorWarning(level) => Event::ErrorWarning(level),
+                Event::BusError(kind) => Event::BusError(kind),
+                // A kind of event this firmware doesn't know yet.
+                _ => continue,
+            };
         }
     }
 
     fn abort(&mut self, id: TransmitId) -> Result<(), Fault> {
         ConfirmedTransmit::abort(self, id).map_err(|_| Fault::Controller)
-    }
-
-    fn failure_cause(&self, id: TransmitId) -> Option<FailureCause> {
-        match Can::failure_cause(self, id)? {
-            can_hal_bxcan::FailureCause::LostArbitration => Some(FailureCause::LostArbitration),
-            can_hal_bxcan::FailureCause::Error => Some(FailureCause::Error),
-            _ => None,
-        }
-    }
-
-    async fn next_warning_change(&self) -> bool {
-        Can::next_warning_change(self).await
-    }
-
-    async fn next_bus_error(&self) -> BusError {
-        match Can::next_bus_error(self).await {
-            can_hal_bxcan::BusError::Stuff => BusError::Stuff,
-            can_hal_bxcan::BusError::Form => BusError::Form,
-            can_hal_bxcan::BusError::Acknowledgement => BusError::Acknowledgement,
-            can_hal_bxcan::BusError::BitRecessive => BusError::BitRecessive,
-            can_hal_bxcan::BusError::BitDominant => BusError::BitDominant,
-            can_hal_bxcan::BusError::Crc => BusError::Crc,
-            _ => BusError::Other,
-        }
     }
 
     fn stop(&mut self) -> Result<(), Fault> {

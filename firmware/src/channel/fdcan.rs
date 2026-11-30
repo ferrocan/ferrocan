@@ -9,7 +9,7 @@ use can_hal::{BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Fram
 use can_hal_fdcan::{BitTiming, Can, Config, Error};
 use embassy_time::Instant;
 
-use super::{BusError, Channel, FailureCause, Fault, Limits, Mode, Settings, Timing};
+use super::{Channel, Fault, Limits, Mode, Settings, Timing};
 use crate::board::{CAN_CLOCK_HZ, EmbassyClock};
 
 impl<const N: usize> Channel for Can<EmbassyClock, N> {
@@ -49,28 +49,6 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
 
     fn abort(&mut self, id: TransmitId) -> Result<(), Fault> {
         ConfirmedTransmit::<Frame>::abort(self, id).map_err(|_| Fault::Controller)
-    }
-
-    /// FDCAN without retransmission marks a frame that lost arbitration and
-    /// one that failed on an error the same way (RM0440, DAR mode).
-    fn failure_cause(&self, _id: TransmitId) -> Option<FailureCause> {
-        None
-    }
-
-    async fn next_warning_change(&self) -> bool {
-        Can::next_warning_change(self).await
-    }
-
-    async fn next_bus_error(&self) -> BusError {
-        match Can::next_bus_error(self).await {
-            can_hal_fdcan::BusError::Stuff => BusError::Stuff,
-            can_hal_fdcan::BusError::Form => BusError::Form,
-            can_hal_fdcan::BusError::Acknowledgement => BusError::Acknowledgement,
-            can_hal_fdcan::BusError::BitRecessive => BusError::BitRecessive,
-            can_hal_fdcan::BusError::BitDominant => BusError::BitDominant,
-            can_hal_fdcan::BusError::Crc => BusError::Crc,
-            _ => BusError::Other,
-        }
     }
 
     fn stop(&mut self) -> Result<(), Fault> {

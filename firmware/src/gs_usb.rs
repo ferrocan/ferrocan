@@ -24,10 +24,10 @@ use core::future::pending as never;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Poll;
 
-use can_hal::{Abort, BusState, BusStatus, CanFdFrame, CanFrame, CanId, ErrorCounters, Event, Failure, Frame, Outcome, TransmitId};
+use can_hal::{Abort, BusErrorKind, BusState, BusStatus, CanFdFrame, CanFrame, CanId, ErrorCounters, Event, Failure, Frame, Outcome, TransmitId};
 use defmt::{debug, info, warn};
 use embassy_futures::poll_once;
-use embassy_futures::select::{Either, Either3, Either4, select, select3, select4};
+use embassy_futures::select::{Either, Either4, select, select4};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel as Queue;
@@ -38,7 +38,7 @@ use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestT
 use embassy_usb::driver::{EndpointError, EndpointIn, EndpointOut};
 use gs_usb_protocol::{BtConst, BtConstExt, DeviceBittiming, DeviceConfig, DeviceMode, DeviceState, ECHO_ID_RX, FD_TS_LEN, HostFrame, Request as GsRequest, can_err, can_id, decode_u32, fd_len, feature, frame_flag, identify, mode, state, tx_failed};
 
-use crate::channel::{BusError, Channel, FailureCause, Fault, Mode, Settings, Timing};
+use crate::channel::{Channel, Fault, Mode, Settings, Timing};
 
 /// The features the device offers with a channel of type `C`.
 const fn features<C: Channel>() -> u32 {
@@ -518,9 +518,9 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
         let reading = room || out.is_partial();
         let packet = out.packet();
         let read = async { if reading { ep_out.read(packet).await } else { never::<Result<usize, EndpointError>>().await } };
-        // Bus errors come only when the host asked for them (BERR_REPORTING).
-        let events = select3(can.next_event(), can.next_bus_error(), can.next_warning_change());
-        match select4(read, events, select(shared.command.wait(), shared.aborts.receive()), recovery.due()).await {
+        // Bus errors come among the events only when the host asked for them
+        // (BERR_REPORTING).
+        match select4(read, can.next_event(), select(shared.command.wait(), shared.aborts.receive()), recovery.due()).await {
             Either4::First(Ok(len)) => {
                 if let Some(bytes) = out.received(len) {
                     from_host(can, ep_in, &mut in_buf, &mut pending, bytes, session.timestamps).await;
@@ -533,7 +533,7 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                 ep_out.wait_enabled().await;
             }
             Either4::First(Err(EndpointError::BufferOverflow)) => warn!("gs_usb: OUT transfer too long"),
-            Either4::Second(Either3::First(event)) => match event {
+            Either4::Second(event) => match event {
                 Event::Received(received) if running => {
                     let mut host = from_frame(received.frame(), ECHO_ID_RX);
                     host.timestamp_us = session.timestamps.then(|| micros(*received.timestamp()));
@@ -541,19 +541,18 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                     shared.rx_activity.store(true, Ordering::Relaxed);
                     write(ep_in, host.encode(&mut in_buf)).await;
                 }
-                Event::Received(_) => {}
                 Event::Transmitted { id, outcome } => {
                     if matches!(outcome, Outcome::Sent(_)) {
                         shared.tx_activity.store(true, Ordering::Relaxed);
                     }
-                    let failed = if session.tx_confirmation { failure_reason(&outcome, errors.bus, can.failure_cause(id)) } else { None };
+                    let failed = if session.tx_confirmation { failure_reason(&outcome, errors.bus) } else { None };
                     echo(ep_in, &mut in_buf, &mut pending, id, outcome, failed, session.timestamps).await;
                 }
                 Event::BusStateChanged(state) => {
                     let counters = can.error_counters();
                     info!("gs_usb: bus {}, counters {}/{}", defmt::Debug2Format(&state), counters.transmit, counters.receive);
                     errors.bus = state;
-                    errors.warning = latest_warning(can, errors.warning);
+                    errors.warning = at_warning(counters);
                     report_change(ep_in, &mut in_buf, &mut errors, running, counters, session.timestamps).await;
                     recovery = match state {
                         BusState::BusOff if running => Recovery::Due(Instant::now() + BUS_OFF_RESTART_DELAY),
@@ -561,15 +560,19 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                         _ => Recovery::Idle,
                     };
                 }
+                // After a change of state, the counters have usually said it
+                // already (see `at_warning`), and it changes nothing.
+                Event::ErrorWarning(now) => {
+                    let counters = can.error_counters();
+                    info!("gs_usb: warning level {}, counters {}/{}", now, counters.transmit, counters.receive);
+                    errors.warning = now;
+                    report_change(ep_in, &mut in_buf, &mut errors, running, counters, session.timestamps).await;
+                }
+                Event::BusError(kind) if running => report_bus_error(ep_in, &mut in_buf, kind, can.error_counters(), session.timestamps).await,
+                // Frames and bus errors while stopped, and kinds of event this
+                // firmware doesn't know.
+                _ => {}
             },
-            Either4::Second(Either3::Third(now)) => {
-                let counters = can.error_counters();
-                info!("gs_usb: warning level {}, counters {}/{}", now, counters.transmit, counters.receive);
-                errors.warning = now;
-                report_change(ep_in, &mut in_buf, &mut errors, running, counters, session.timestamps).await;
-            }
-            Either4::Second(Either3::Second(error)) if running => report_bus_error(ep_in, &mut in_buf, error, can.error_counters(), session.timestamps).await,
-            Either4::Second(Either3::Second(_)) => {}
             Either4::Third(Either::Second(echo_id)) => abort(can, &pending, echo_id),
             Either4::Third(Either::First(Command::Start { settings, session: asked })) => {
                 stop(can, ep_out, &mut pending, &mut out, &mut running, shared);
@@ -719,20 +722,18 @@ async fn recover<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, in_buf: &
 }
 
 /// Why a frame wasn't sent, as its echo says it with transmit confirmation
-/// on ([`tx_failed`]), the channel being in `bus` and the controller giving
-/// `cause`; `None` if it was sent. Frames the channel gives up while bus-off
-/// were dropped on going bus-off.
-fn failure_reason(outcome: &Outcome<Instant>, bus: BusState, cause: Option<FailureCause>) -> Option<u8> {
+/// on ([`tx_failed`]), the channel being in `bus`; `None` if it was sent.
+/// Frames the channel gives up while bus-off were dropped on going bus-off.
+fn failure_reason(outcome: &Outcome<Instant>, bus: BusState) -> Option<u8> {
     match outcome {
         Outcome::Sent(_) => None,
         Outcome::Aborted(Abort::Confirmed) => Some(tx_failed::ABORTED),
         Outcome::Aborted(_) => Some(tx_failed::ABORTED_UNCONFIRMED),
+        Outcome::Failed(Failure::BusOff) => Some(tx_failed::BUS_OFF),
         Outcome::Failed(Failure::GaveUp) if bus == BusState::BusOff => Some(tx_failed::BUS_OFF),
-        Outcome::Failed(Failure::GaveUp) => Some(match cause {
-            Some(FailureCause::LostArbitration) => tx_failed::LOST_ARBITRATION,
-            Some(FailureCause::Error) => tx_failed::TX_ERROR,
-            None => tx_failed::GAVE_UP,
-        }),
+        Outcome::Failed(Failure::ArbitrationLost) => Some(tx_failed::LOST_ARBITRATION),
+        Outcome::Failed(Failure::BusError) => Some(tx_failed::TX_ERROR),
+        Outcome::Failed(Failure::GaveUp) => Some(tx_failed::GAVE_UP),
         // Unconfirmed, or a failure can-hal adds later: it may have been sent.
         Outcome::Failed(_) => Some(tx_failed::UNCONFIRMED),
     }
@@ -759,15 +760,13 @@ async fn echo(ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN], pending
     write(ep_in, echo.encode(in_buf)).await;
 }
 
-/// The channel's warning level as it now is, if it changed since last
-/// taken, else `warning`: a change of bus state may come before the change
-/// of warning level that goes with it (recovering from bus-off clears the
-/// counters, say).
-fn latest_warning<C: Channel>(can: &C, warning: bool) -> bool {
-    match poll_once(can.next_warning_change()) {
-        Poll::Ready(now) => now,
-        Poll::Pending => warning,
-    }
+/// Whether `counters` are at the warning level (96), as the controller's own
+/// flag says it: taken with a change of bus state, as the change of warning
+/// level that goes with it comes as an event of its own just after
+/// (recovering from bus-off clears the counters, say), and the host is told
+/// of the two as one.
+const fn at_warning(counters: ErrorCounters) -> bool {
+    counters.transmit >= 96 || counters.receive >= 96
 }
 
 /// Tells the host, while `running`, of a change in `errors`' level. Leaving
@@ -787,7 +786,7 @@ async fn report_change(ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN]
 }
 
 /// Tells the host of a bus error, with the counters after it.
-async fn report_bus_error(ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN], error: BusError, counters: ErrorCounters, timestamps: bool) {
+async fn report_bus_error(ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN], error: BusErrorKind, counters: ErrorCounters, timestamps: bool) {
     let mut host = bus_error_frame(error, counters);
     host.timestamp_us = timestamps.then(|| micros(Instant::now()));
     write(ep_in, host.encode(in_buf)).await;
@@ -802,17 +801,19 @@ async fn report_state(ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN],
 
 /// The error frame reporting a bus error, as candleLight writes it: a
 /// protocol violation of its kind (or no acknowledge), with the counters.
-fn bus_error_frame(error: BusError, counters: ErrorCounters) -> HostFrame {
+fn bus_error_frame(error: BusErrorKind, counters: ErrorCounters) -> HostFrame {
     let mut can_id = can_id::ERR | can_err::PROT | can_err::BUSERROR | can_err::CNT;
     let mut data = [0; 64];
     match error {
-        BusError::Stuff => data[2] = can_err::prot::STUFF,
-        BusError::Form => data[2] = can_err::prot::FORM,
-        BusError::Acknowledgement => can_id |= can_err::ACK,
-        BusError::BitRecessive => data[2] = can_err::prot::BIT1,
-        BusError::BitDominant => data[2] = can_err::prot::BIT0,
-        BusError::Crc => data[3] = can_err::prot::LOC_CRC_SEQ,
-        BusError::Other => {}
+        BusErrorKind::Stuff => data[2] = can_err::prot::STUFF,
+        BusErrorKind::Form => data[2] = can_err::prot::FORM,
+        BusErrorKind::Acknowledgement => can_id |= can_err::ACK,
+        BusErrorKind::BitRecessive => data[2] = can_err::prot::BIT1,
+        BusErrorKind::BitDominant => data[2] = can_err::prot::BIT0,
+        BusErrorKind::Crc => data[3] = can_err::prot::LOC_CRC_SEQ,
+        // A bit error not told by direction (bxCAN and FDCAN tell it), or one
+        // of no kind given.
+        _ => {}
     }
     data[6] = counters.transmit;
     data[7] = counters.receive;

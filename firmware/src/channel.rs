@@ -83,28 +83,6 @@ pub struct Settings {
     pub bus_errors: bool,
 }
 
-/// A bus error the controller saw.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
-pub enum BusError {
-    Stuff,
-    Form,
-    Acknowledgement,
-    BitRecessive,
-    BitDominant,
-    Crc,
-    /// One the backend knows and this firmware doesn't.
-    Other,
-}
-
-/// Why the controller gave up on a frame, when it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
-pub enum FailureCause {
-    /// Its last attempt lost arbitration.
-    LostArbitration,
-    /// Its last attempt failed on an error.
-    Error,
-}
-
 /// What went wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum Fault {
@@ -144,9 +122,6 @@ pub trait Channel {
     /// The next event, waiting for one.
     fn next_event(&self) -> impl Future<Output = Event<Frame, Instant>>;
 
-    /// The next bus error, when they are reported; otherwise never.
-    fn next_bus_error(&self) -> impl Future<Output = BusError>;
-
     /// Asks for transmission `id` to be withdrawn if its transmission hasn't
     /// started; its report says whether it was.
     ///
@@ -154,16 +129,6 @@ pub trait Channel {
     ///
     /// [`Fault::Controller`] if the controller refuses.
     fn abort(&mut self, id: TransmitId) -> Result<(), Fault>;
-
-    /// Why the controller gave up on transmission `id`, reported failed, if
-    /// it says (bxCAN does; FDCAN, without retransmission, doesn't tell lost
-    /// arbitration from an error). Asked once, as the report is read.
-    fn failure_cause(&self, id: TransmitId) -> Option<FailureCause>;
-
-    /// Whether an error counter is at the warning level (96), once that has
-    /// changed, waiting for a change. It follows the counters, so it stays
-    /// set while error passive or bus-off.
-    fn next_warning_change(&self) -> impl Future<Output = bool>;
 
     /// Leaves the bus, cancelling the transmissions outstanding.
     ///
