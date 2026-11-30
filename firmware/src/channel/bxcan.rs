@@ -4,7 +4,7 @@
 
 //! [`Channel`] for `can-hal-bxcan`: classic CAN only.
 
-use can_hal::{BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Frame, Recover, Statistics, Timestamped, TransmitId, TryTransmitError};
+use can_hal::{AsyncReceiveEvents, BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Frame, Recover, Statistics, Timestamped, TransmitId, TryTransmitError};
 use can_hal_bxcan::{BitTiming, Can, Config};
 use embassy_time::Instant;
 
@@ -36,9 +36,11 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
         })
     }
 
-    async fn next_event(&self) -> Event<Frame, Instant> {
+    async fn next_event(&mut self) -> Event<Frame, Instant> {
         loop {
-            return match Can::next_event(self).await {
+            // The driver's wait never fails.
+            let Ok(event) = AsyncReceiveEvents::next_event(self).await else { continue };
+            return match event {
                 Event::Received(received) => {
                     let at = *received.timestamp();
                     Event::Received(Timestamped::new(Frame::Can(received.into_frame()), at))

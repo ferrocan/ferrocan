@@ -5,7 +5,7 @@
 //! [`Channel`] for `can-hal-fdcan`: classic CAN, and CAN FD when the host
 //! gives a data phase timing.
 
-use can_hal::{BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Frame, Recover, Statistics, TransmitId, TryTransmitError};
+use can_hal::{AsyncReceiveEvents, BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Frame, Recover, Statistics, TransmitId, TryTransmitError};
 use can_hal_fdcan::{BitTiming, Can, Config, Error};
 use embassy_time::Instant;
 
@@ -43,8 +43,13 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
         })
     }
 
-    async fn next_event(&self) -> Event<Frame, Instant> {
-        Can::next_event(self).await
+    async fn next_event(&mut self) -> Event<Frame, Instant> {
+        loop {
+            // The driver's wait never fails.
+            if let Ok(event) = AsyncReceiveEvents::next_event(self).await {
+                return event;
+            }
+        }
     }
 
     fn abort(&mut self, id: TransmitId) -> Result<(), Fault> {
