@@ -120,7 +120,7 @@ pub trait Channel {
     fn transmit(&mut self, frame: &Frame) -> Result<TransmitId, Fault>;
 
     /// The next event, waiting for one.
-    fn next_event(&self) -> impl Future<Output = Event<Frame, Instant>>;
+    fn next_event(&mut self) -> impl Future<Output = Event<Frame, Instant>>;
 
     /// Asks for transmission `id` to be withdrawn if its transmission hasn't
     /// started; its report says whether it was.
