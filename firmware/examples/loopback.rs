@@ -45,7 +45,7 @@ async fn main(_spawner: Spawner) {
     info!("bit timing {}: {} bit/s", timing, timing.bitrate(CAN_CLOCK_HZ));
     let mut can = board.can;
     can.reconfigure(Config::new(timing).with_mode(Mode::SilentLoopback)).unwrap();
-    can.start();
+    can.start().unwrap();
     info!("synchronised: {}", can.is_synchronized());
 
     let mut failures = 0u32;
