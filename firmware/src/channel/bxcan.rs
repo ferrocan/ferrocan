@@ -12,7 +12,7 @@ use super::{Channel, Fault, Limits, Mode, Settings};
 use crate::board::{CAN_CLOCK_HZ, EmbassyClock};
 
 impl<const N: usize> Channel for Can<EmbassyClock, N> {
-    type Status = can_hal_bxcan::Status;
+    type Status = can_hal_bxcan::Status<EmbassyClock, N>;
 
     const CLOCK_HZ: u32 = CAN_CLOCK_HZ;
     /// BTR: prescaler 1-1024, seg1 1-16, seg2 1-8, SJW 1-4.
@@ -80,8 +80,7 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
         // counters at 0.
         crate::board::reset_can();
         self.reinitialize(config).map_err(|_| Fault::Controller)?;
-        Can::start(self);
-        Ok(())
+        Can::start(self).map_err(|_| Fault::Controller)
     }
 
     fn recover(&mut self) -> Result<(), Fault> {
