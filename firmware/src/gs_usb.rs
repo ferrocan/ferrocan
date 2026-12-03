@@ -518,22 +518,26 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
         let reading = room || out.is_partial();
         let packet = out.packet();
         let read = async { if reading { ep_out.read(packet).await } else { never::<Result<usize, EndpointError>>().await } };
-        // Bus errors come among the events only when the host asked for them
-        // (BERR_REPORTING).
-        match select4(read, can.next_event(), select(shared.command.wait(), shared.aborts.receive()), recovery.due()).await {
-            Either4::First(Ok(len)) => {
+        // `select4` takes the first future that is ready, in this order.
+        // Commands, aborts and the recovery timer come first: they are rare,
+        // and must not wait behind the controller's events, which can come
+        // without end (bus errors, when the host asked for them with
+        // BERR_REPORTING, off the bus). Frames from the host come before
+        // events too, but at most three wait.
+        match select4(select(shared.command.wait(), shared.aborts.receive()), recovery.due(), read, can.next_event()).await {
+            Either4::Third(Ok(len)) => {
                 if let Some(bytes) = out.received(len) {
                     from_host(can, ep_in, &mut in_buf, &mut pending, bytes, session.timestamps).await;
                 }
             }
-            Either4::First(Err(EndpointError::Disabled)) => {
+            Either4::Third(Err(EndpointError::Disabled)) => {
                 info!("gs_usb: USB disabled, leaving the bus");
                 stop(can, ep_out, &mut pending, &mut out, &mut running, shared);
                 recovery = Recovery::Idle;
                 ep_out.wait_enabled().await;
             }
-            Either4::First(Err(EndpointError::BufferOverflow)) => warn!("gs_usb: OUT transfer too long"),
-            Either4::Second(event) => match event {
+            Either4::Third(Err(EndpointError::BufferOverflow)) => warn!("gs_usb: OUT transfer too long"),
+            Either4::Fourth(event) => match event {
                 Event::Received(received) if running => {
                     let mut host = from_frame(received.frame(), ECHO_ID_RX);
                     host.timestamp_us = session.timestamps.then(|| micros(*received.timestamp()));
@@ -573,8 +577,8 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                 // firmware doesn't know.
                 _ => {}
             },
-            Either4::Third(Either::Second(echo_id)) => abort(can, &pending, echo_id),
-            Either4::Third(Either::First(Command::Start { settings, session: asked })) => {
+            Either4::First(Either::Second(echo_id)) => abort(can, &pending, echo_id),
+            Either4::First(Either::First(Command::Start { settings, session: asked })) => {
                 stop(can, ep_out, &mut pending, &mut out, &mut running, shared);
                 recovery = Recovery::Idle;
                 match can.start(&settings) {
@@ -589,12 +593,12 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                     Err(e) => warn!("gs_usb: can't start the controller: {}", e),
                 }
             }
-            Either4::Third(Either::First(Command::Reset)) => {
+            Either4::First(Either::First(Command::Reset)) => {
                 stop(can, ep_out, &mut pending, &mut out, &mut running, shared);
                 recovery = Recovery::Idle;
                 info!("gs_usb: reset");
             }
-            Either4::Fourth(()) => {
+            Either4::Second(()) => {
                 recovery = recover(can, ep_in, &mut in_buf, recovery, session.timestamps).await;
                 if matches!(recovery, Recovery::Idle) {
                     errors = ErrorState::CLEAR;
