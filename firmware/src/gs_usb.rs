@@ -30,13 +30,14 @@ use embassy_futures::poll_once;
 use embassy_futures::select::{Either, Either4, select, select4};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel as Queue;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use embassy_usb::Handler;
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::driver::{EndpointError, EndpointIn, EndpointOut};
-use gs_usb_protocol::{BtConst, BtConstExt, DeviceBittiming, DeviceConfig, DeviceMode, DeviceState, ECHO_ID_RX, FD_TS_LEN, HostFrame, Request as GsRequest, can_err, can_id, decode_u32, fd_len, feature, frame_flag, identify, mode, state, tx_failed};
+use gs_usb_protocol::{
+    AbortRequest, BtConst, BtConstExt, DeviceBittiming, DeviceConfig, DeviceMode, DeviceState, ECHO_ID_RX, FD_TS_LEN, HostFrame, Request as GsRequest, can_err, can_id, decode_u32, fd_len, feature, frame_flag, identify, mode, state, tx_failed,
+};
 
 use crate::channel::{Channel, Fault, Mode, Settings, Timing};
 
@@ -68,6 +69,10 @@ const WARNING_LEVEL: u8 = 96;
 /// The hardware's version.
 const HW_VERSION: u32 = 1;
 
+/// The `echo_id`s the host can abort are those below this, one bit each in
+/// [`Asked`] and [`Aborts`]. Linux's `gs_usb` and `can_usb_gs` use ten.
+const ABORTABLE: u32 = 32;
+
 /// What the host asked the channel to do.
 pub enum Command {
     /// Join the bus with these settings, for a session as the host asked.
@@ -91,8 +96,10 @@ pub struct Shared {
     /// The data phase's, for CAN FD.
     data_timing: Mutex<CriticalSectionRawMutex, RefCell<Option<Timing>>>,
     command: Signal<CriticalSectionRawMutex, Command>,
-    /// The `echo_id`s of frames the host asked to withdraw.
-    aborts: Queue<CriticalSectionRawMutex, u32, 4>,
+    /// The aborts the host asked for, not yet taken by the bridge.
+    aborts: Mutex<CriticalSectionRawMutex, RefCell<Asked>>,
+    /// Wakes the bridge when the host asks for an abort.
+    abort_asked: Signal<CriticalSectionRawMutex, ()>,
     /// Whether the channel is on the bus, as the bridge last left it.
     running: AtomicBool,
     /// Whether the host asked the device to identify itself.
@@ -110,7 +117,8 @@ impl Shared {
             timing: Mutex::new(RefCell::new(None)),
             data_timing: Mutex::new(RefCell::new(None)),
             command: Signal::new(),
-            aborts: Queue::new(),
+            aborts: Mutex::new(RefCell::new(Asked::NONE)),
+            abort_asked: Signal::new(),
             running: AtomicBool::new(false),
             identify: AtomicBool::new(false),
             rx_activity: AtomicBool::new(false),
@@ -280,12 +288,15 @@ impl<C: Channel> Handler for Control<C> {
                 _ => OutResponse::Rejected,
             },
             // Accepted whatever the session: the frame's echo tells.
-            Some(GsRequest::Abort) if req.value == 0 => match decode_u32(data) {
-                Ok(echo_id) => {
-                    if self.shared.aborts.try_send(echo_id).is_err() {
-                        warn!("gs_usb: too many aborts waiting, {} dropped", echo_id);
-                    }
+            Some(GsRequest::Abort) if req.value == 0 => match AbortRequest::decode(data) {
+                Ok(AbortRequest { echo_id, count }) if echo_id < ABORTABLE => {
+                    self.shared.aborts.lock(|aborts| aborts.borrow_mut().ask(echo_id, count));
+                    self.shared.abort_asked.signal(());
                     OutResponse::Accepted
+                }
+                Ok(AbortRequest { echo_id, .. }) => {
+                    warn!("gs_usb: abort of frame {}, past the echo ids that can be aborted", echo_id);
+                    OutResponse::Rejected
                 }
                 Err(_) => OutResponse::Rejected,
             },
@@ -489,6 +500,88 @@ struct Pending {
     frame: HostFrame,
 }
 
+/// The aborts the host asked for and the bridge hasn't taken, by `echo_id`
+/// (those below [`ABORTABLE`]).
+struct Asked {
+    /// One bit per `echo_id`.
+    ids: u32,
+    /// Those that came with a count ([`AbortRequest::count`]).
+    counted: u32,
+    counts: [u32; ABORTABLE as usize],
+}
+
+impl Asked {
+    const NONE: Self = Self {
+        ids: 0,
+        counted: 0,
+        counts: [0; ABORTABLE as usize],
+    };
+
+    /// The host asked to withdraw `echo_id`, with `count` if it gave one.
+    fn ask(&mut self, echo_id: u32, count: Option<u32>) {
+        let bit = 1 << echo_id;
+        self.ids |= bit;
+        match count {
+            Some(count) => {
+                self.counted |= bit;
+                self.counts[echo_id as usize] = count;
+            }
+            None => self.counted &= !bit,
+        }
+    }
+
+    /// Takes the next abort: its `echo_id` and count.
+    fn next(&mut self) -> Option<(u32, Option<u32>)> {
+        if self.ids == 0 {
+            return None;
+        }
+        let echo_id = self.ids.trailing_zeros();
+        let bit = 1 << echo_id;
+        self.ids &= !bit;
+        let count = (self.counted & bit != 0).then(|| self.counts[echo_id as usize]);
+        Some((echo_id, count))
+    }
+}
+
+/// What the bridge knows of the `echo_id`s the host can abort (those below
+/// [`ABORTABLE`]), to act on an abort of a frame that isn't pending: it
+/// either has been echoed already or is still on its way from the host,
+/// held back by USB. The abort's count tells which.
+struct Aborts {
+    /// Per `echo_id`, the frames read with it since the channel started
+    /// (wrapping): an abort whose count is this is for one not read yet.
+    read: [u32; ABORTABLE as usize],
+    /// One bit per `echo_id`: aborted before it was read, to be echoed
+    /// unsent when it is.
+    unread: u32,
+}
+
+impl Aborts {
+    const NONE: Self = Self { read: [0; ABORTABLE as usize], unread: 0 };
+
+    /// Whether an abort of `echo_id` with `count` is for a frame not read
+    /// yet, which it keeps for when it is.
+    fn keep(&mut self, echo_id: u32, count: Option<u32>) -> bool {
+        let Some(read) = self.read.get(echo_id as usize) else { return false };
+        if count != Some(*read) {
+            return false;
+        }
+        self.unread |= 1 << echo_id;
+        true
+    }
+
+    /// The frame `echo_id` was read from the host: whether it was aborted
+    /// before.
+    fn read(&mut self, echo_id: u32) -> bool {
+        let Some(read) = self.read.get_mut(echo_id as usize) else { return false };
+        *read = read.wrapping_add(1);
+        let bit = 1 << echo_id;
+        let aborted = self.unread & bit != 0;
+        self.unread &= !bit;
+        aborted
+    }
+}
+
 /// Moves frames between the bulk endpoints and the CAN channel, and acts on
 /// the host's start and reset. Never returns.
 ///
@@ -498,6 +591,7 @@ struct Pending {
 /// its own (`restart-ms` doesn't apply).
 pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out: &mut impl EndpointOut, shared: &Shared) -> ! {
     let mut pending: [Option<Pending>; 3] = [const { None }; 3];
+    let mut aborts = Aborts::NONE;
     let mut running = false;
     let mut session = Session::default();
     // The error state, and the frames lost so far.
@@ -512,9 +606,9 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
         // may be one the host sent before, which the command discards. (The
         // bridge can be held up writing to a host that has gone, while a
         // new one has already asked for a reset.) Nor while an abort waits:
-        // it is for a frame pending when it was asked, and the next may
-        // reuse that frame's `echo_id`.
-        let room = running && !shared.command.signaled() && shared.aborts.is_empty() && pending.iter().any(Option::is_none);
+        // whether its frame was read or echoed is told as things stood when
+        // it was asked, and the next frame read may reuse the `echo_id`.
+        let room = running && !shared.command.signaled() && shared.aborts.lock(|asked| asked.borrow().ids) == 0 && pending.iter().any(Option::is_none);
         let reading = room || out.is_partial();
         let packet = out.packet();
         let read = async { if reading { ep_out.read(packet).await } else { never::<Result<usize, EndpointError>>().await } };
@@ -524,15 +618,15 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
         // without end (bus errors, when the host asked for them with
         // BERR_REPORTING, off the bus). Frames from the host come before
         // events too, but at most three wait.
-        match select4(select(shared.command.wait(), shared.aborts.receive()), recovery.due(), read, can.next_event()).await {
+        match select4(select(shared.command.wait(), shared.abort_asked.wait()), recovery.due(), read, can.next_event()).await {
             Either4::Third(Ok(len)) => {
                 if let Some(bytes) = out.received(len) {
-                    from_host(can, ep_in, &mut in_buf, &mut pending, bytes, session.timestamps).await;
+                    from_host(can, ep_in, &mut in_buf, &mut pending, &mut aborts, bytes, session).await;
                 }
             }
             Either4::Third(Err(EndpointError::Disabled)) => {
                 info!("gs_usb: USB disabled, leaving the bus");
-                stop(can, ep_out, &mut pending, &mut out, &mut running, shared);
+                stop(can, ep_out, &mut pending, &mut aborts, &mut out, &mut running, shared);
                 recovery = Recovery::Idle;
                 ep_out.wait_enabled().await;
             }
@@ -577,9 +671,9 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                 // firmware doesn't know.
                 _ => {}
             },
-            Either4::First(Either::Second(echo_id)) => abort(can, &pending, echo_id),
+            Either4::First(Either::Second(())) => abort(can, &pending, &mut aborts, shared),
             Either4::First(Either::First(Command::Start { settings, session: asked })) => {
-                stop(can, ep_out, &mut pending, &mut out, &mut running, shared);
+                stop(can, ep_out, &mut pending, &mut aborts, &mut out, &mut running, shared);
                 recovery = Recovery::Idle;
                 match can.start(&settings) {
                     Ok(()) => {
@@ -594,7 +688,7 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                 }
             }
             Either4::First(Either::First(Command::Reset)) => {
-                stop(can, ep_out, &mut pending, &mut out, &mut running, shared);
+                stop(can, ep_out, &mut pending, &mut aborts, &mut out, &mut running, shared);
                 recovery = Recovery::Idle;
                 info!("gs_usb: reset");
             }
@@ -676,16 +770,23 @@ fn discard_out(ep_out: &mut impl EndpointOut, out: &mut OutTransfer) {
 }
 
 /// Hands a frame from the host to the channel, or, if this device can't send
-/// it, echoes it unsent so the host's slot is freed.
-async fn from_host<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN], pending: &mut [Option<Pending>; 3], bytes: &[u8], timestamps: bool) {
+/// it, echoes it unsent so the host's slot is freed. One the host aborted
+/// before it was read is echoed unsent too, aborted, with transmit
+/// confirmation on (without it, an echo can't say so, and the frame is
+/// sent).
+async fn from_host<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN], pending: &mut [Option<Pending>; 3], aborts: &mut Aborts, bytes: &[u8], session: Session) {
     let Ok(host) = HostFrame::decode(bytes) else {
         warn!("gs_usb: undecodable frame of {} bytes", bytes.len());
         return;
     };
     debug!("gs_usb: frame from the host, echo id {}, id {=u32:#x}", host.echo_id, host.can_id);
-    let sent = match to_frame(&host) {
-        Some(frame) => can.transmit(&frame),
-        None => Err(Fault::FdUnsupported),
+    let sent = if aborts.read(host.echo_id) && session.tx_confirmation {
+        Err(None)
+    } else {
+        match to_frame(&host) {
+            Some(frame) => can.transmit(&frame).map_err(Some),
+            None => Err(Some(Fault::FdUnsupported)),
+        }
     };
     match sent {
         Ok(id) => {
@@ -693,10 +794,16 @@ async fn from_host<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, in_buf:
                 *slot = Some(Pending { id, frame: host });
             }
         }
-        Err(e) => {
-            warn!("gs_usb: frame not sent ({}), echoed unsent", e);
+        Err(fault) => {
             let mut echo = host;
-            echo.timestamp_us = timestamps.then(|| micros(Instant::now()));
+            if let Some(e) = fault {
+                warn!("gs_usb: frame not sent ({}), echoed unsent", e);
+            } else {
+                debug!("gs_usb: frame {} aborted before it was read", echo.echo_id);
+                echo.flags |= frame_flag::TX_FAILED;
+                echo.data[0] = tx_failed::ABORTED;
+            }
+            echo.timestamp_us = session.timestamps.then(|| micros(Instant::now()));
             write(ep_in, echo.encode(in_buf)).await;
         }
     }
@@ -884,7 +991,7 @@ fn crtl_flags(level: Level, counters: ErrorCounters) -> u8 {
 /// Leaves the bus and forgets everything the host sent before: the frames
 /// awaiting reports, and what [`discard_out`] drops. The host has forgotten
 /// them too.
-fn stop<C: Channel>(can: &mut C, ep_out: &mut impl EndpointOut, pending: &mut [Option<Pending>; 3], out: &mut OutTransfer, running: &mut bool, shared: &Shared) {
+fn stop<C: Channel>(can: &mut C, ep_out: &mut impl EndpointOut, pending: &mut [Option<Pending>; 3], aborts: &mut Aborts, out: &mut OutTransfer, running: &mut bool, shared: &Shared) {
     if *running && let Err(e) = can.stop() {
         warn!("gs_usb: can't stop the controller: {}", e);
     }
@@ -894,19 +1001,27 @@ fn stop<C: Channel>(can: &mut C, ep_out: &mut impl EndpointOut, pending: &mut [O
     discard_out(ep_out, out);
     // Aborts asked for before are for frames now forgotten, and their
     // `echo_id`s may come again.
-    while shared.aborts.try_receive().is_ok() {}
+    shared.aborts.lock(|asked| *asked.borrow_mut() = Asked::NONE);
+    shared.abort_asked.reset();
+    *aborts = Aborts::NONE;
 }
 
-/// Asks the channel to withdraw the host's frame `echo_id`, if it is pending
-/// (one already reported is ignored); its echo says whether it was.
-fn abort<C: Channel>(can: &mut C, pending: &[Option<Pending>; 3], echo_id: u32) {
-    if let Some(frame) = pending.iter().flatten().find(|p| p.frame.echo_id == echo_id) {
-        debug!("gs_usb: aborting frame {}", echo_id);
-        if let Err(e) = can.abort(frame.id) {
-            warn!("gs_usb: can't abort frame {}: {}", echo_id, e);
+/// Takes the aborts the host asked for: the abort of a frame not read yet
+/// is kept for when it is, and a frame pending is withdrawn from the channel
+/// (one already echoed is left alone). Its echo says whether it was.
+fn abort<C: Channel>(can: &mut C, pending: &[Option<Pending>; 3], aborts: &mut Aborts, shared: &Shared) {
+    let mut asked = shared.aborts.lock(|asked| core::mem::replace(&mut *asked.borrow_mut(), Asked::NONE));
+    while let Some((echo_id, count)) = asked.next() {
+        if aborts.keep(echo_id, count) {
+            debug!("gs_usb: abort of frame {}, not read yet: kept until it is", echo_id);
+        } else if let Some(frame) = pending.iter().flatten().find(|p| p.frame.echo_id == echo_id) {
+            debug!("gs_usb: aborting frame {}", echo_id);
+            if let Err(e) = can.abort(frame.id) {
+                warn!("gs_usb: can't abort frame {}: {}", echo_id, e);
+            }
+        } else {
+            debug!("gs_usb: abort of frame {}, already echoed", echo_id);
         }
-    } else {
-        debug!("gs_usb: abort of frame {}, not pending", echo_id);
     }
 }
 
