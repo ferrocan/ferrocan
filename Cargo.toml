@@ -8,6 +8,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ferrocan/ferrocan"
 
+[workspace.lints.cargo]
+# Fail the build, not warn, on a dependency the firmware never uses.
+unused_dependencies = "deny"
+
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 
