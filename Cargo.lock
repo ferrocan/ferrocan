@@ -734,7 +734,7 @@ dependencies = [
 [[package]]
 name = "gs_usb_protocol"
 version = "0.1.0"
-source = "git+https://github.com/aeolionics-rs/can_usb_rs?branch=main#66761fa0cb10068c25e81f50dc246bb0d57900a4"
+source = "git+https://github.com/aeolionics-rs/can_usb_rs?branch=main#432db67afff610523a819c067fccc8dd256e4736"
 
 [[package]]
 name = "hash32"
