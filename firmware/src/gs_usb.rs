@@ -184,7 +184,7 @@ impl<C: Channel> Control<C> {
             match self.status.bus_state() {
                 Ok(BusState::BusOff) => state::BUS_OFF,
                 Ok(BusState::ErrorPassive) => state::ERROR_PASSIVE,
-                _ if counters.transmit >= WARNING_LEVEL || counters.receive >= WARNING_LEVEL => state::ERROR_WARNING,
+                Ok(BusState::ErrorWarning) => state::ERROR_WARNING,
                 _ => state::ERROR_ACTIVE,
             }
         } else {
@@ -392,8 +392,8 @@ const BUS_OFF_RESTART_DELAY: Duration = Duration::from_millis(100);
 /// on an idle bus at 500 kbit/s.
 const RECOVERY_POLL: Duration = Duration::from_millis(10);
 
-/// The error state as Linux's `gs_usb` tracks it: can-hal's [`BusState`]
-/// with the warning level between active and passive.
+/// The error state as Linux's `gs_usb` tracks it: can-hal's [`BusState`],
+/// ordered by severity.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, defmt::Format)]
 enum Level {
     Active,
@@ -403,15 +403,13 @@ enum Level {
 }
 
 impl Level {
-    /// The level of a channel in `state`, with an error counter at the
-    /// warning level or not.
-    const fn of(state: BusState, warning: bool) -> Self {
+    /// The level of a channel in `state`.
+    const fn of(state: BusState) -> Self {
         match state {
             BusState::BusOff => Self::BusOff,
             BusState::ErrorPassive => Self::Passive,
             BusState::ErrorWarning => Self::Warning,
-            // Error active, or a state can-hal adds later: the counters say.
-            _ if warning => Self::Warning,
+            // Error active, or a state can-hal adds later.
             _ => Self::Active,
         }
     }
@@ -453,7 +451,6 @@ impl Level {
 /// reported to the host.
 struct ErrorState {
     bus: BusState,
-    warning: bool,
     reported: Level,
 }
 
@@ -462,14 +459,13 @@ impl ErrorState {
     /// error counters.
     const CLEAR: Self = Self {
         bus: BusState::ErrorActive,
-        warning: false,
         reported: Level::Active,
     };
 
     /// The change of level to tell the host about, if there is one, taken as
     /// reported.
     fn change(&mut self) -> Option<(Level, Level)> {
-        let now = Level::of(self.bus, self.warning);
+        let now = Level::of(self.bus);
         let from = core::mem::replace(&mut self.reported, now);
         (now != from).then_some((from, now))
     }
@@ -652,21 +648,12 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                     let counters = can.error_counters();
                     info!("gs_usb: bus {}, counters {}/{}", defmt::Debug2Format(&state), counters.transmit, counters.receive);
                     errors.bus = state;
-                    errors.warning = at_warning(counters);
                     report_change(ep_in, &mut in_buf, &mut errors, running, counters, session.timestamps).await;
                     recovery = match state {
                         BusState::BusOff if running => Recovery::Due(Instant::now() + BUS_OFF_RESTART_DELAY),
                         BusState::BusOff => recovery,
                         _ => Recovery::Idle,
                     };
-                }
-                // After a change of state, the counters have usually said it
-                // already (see `at_warning`), and it changes nothing.
-                Event::ErrorWarning(now) => {
-                    let counters = can.error_counters();
-                    info!("gs_usb: warning level {}, counters {}/{}", now, counters.transmit, counters.receive);
-                    errors.warning = now;
-                    report_change(ep_in, &mut in_buf, &mut errors, running, counters, session.timestamps).await;
                 }
                 Event::BusError(kind) if running => report_bus_error(ep_in, &mut in_buf, kind, can.error_counters(), session.timestamps).await,
                 // Frames and bus errors while stopped, and kinds of event this
@@ -871,15 +858,6 @@ async fn echo(ep_in: &mut impl EndpointIn, in_buf: &mut [u8; FD_TS_LEN], pending
     }
     echo.timestamp_us = timestamps.then(|| micros(at));
     write(ep_in, echo.encode(in_buf)).await;
-}
-
-/// Whether `counters` are at the warning level (96), as the controller's own
-/// flag says it: taken with a change of bus state, as the change of warning
-/// level that goes with it comes as an event of its own just after
-/// (recovering from bus-off clears the counters, say), and the host is told
-/// of the two as one.
-const fn at_warning(counters: ErrorCounters) -> bool {
-    counters.transmit >= 96 || counters.receive >= 96
 }
 
 /// Tells the host, while `running`, of a change in `errors`' level. Leaving
