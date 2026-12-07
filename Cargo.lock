@@ -114,7 +114,7 @@ dependencies = [
 [[package]]
 name = "can-hal-bxcan"
 version = "0.1.0"
-source = "git+https://github.com/aeolionics-rs/can-hal-embedded?branch=main#bb73720204a8f7aeccf4080fb2563e2e76561915"
+source = "git+https://github.com/aeolionics-rs/can-hal-embedded?branch=main#4e2e2923858c2e8da0cf467c57f2e5725cd5ccda"
 dependencies = [
  "can-common",
  "can-hal-rs",
@@ -125,7 +125,7 @@ dependencies = [
 [[package]]
 name = "can-hal-fdcan"
 version = "0.1.0"
-source = "git+https://github.com/aeolionics-rs/can-hal-embedded?branch=main#bb73720204a8f7aeccf4080fb2563e2e76561915"
+source = "git+https://github.com/aeolionics-rs/can-hal-embedded?branch=main#4e2e2923858c2e8da0cf467c57f2e5725cd5ccda"
 dependencies = [
  "can-common",
  "can-hal-rs",
@@ -136,7 +136,7 @@ dependencies = [
 [[package]]
 name = "can-hal-rs"
 version = "0.5.0"
-source = "git+https://github.com/aeolionics-rs/can-hal-rs?branch=aeolionics#0b24d82d644b6cfc99d62288673cbac66280b08a"
+source = "git+https://github.com/aeolionics-rs/can-hal-rs?branch=aeolionics#f244a82994c097ccd43723f8ef8e9617bf594b30"
 
 [[package]]
 name = "cc"

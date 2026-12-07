@@ -47,7 +47,6 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
                 }
                 Event::Transmitted { id, outcome } => Event::Transmitted { id, outcome },
                 Event::BusStateChanged(state) => Event::BusStateChanged(state),
-                Event::ErrorWarning(level) => Event::ErrorWarning(level),
                 Event::BusError(kind) => Event::BusError(kind),
                 // A kind of event this firmware doesn't know yet.
                 _ => continue,
