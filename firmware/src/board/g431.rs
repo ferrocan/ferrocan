@@ -73,20 +73,20 @@ impl Board {
         restore_hsi_trim();
         let mut config = embassy_stm32::Config::default();
         config.rcc.pll = Some(Pll {
-            source: PllSource::HSI,
-            prediv: PllPreDiv::DIV4,
-            mul: PllMul::MUL80,
+            source: PllSource::Hsi,
+            prediv: PllPreDiv::Div4,
+            mul: PllMul::Mul80,
             divp: None,
-            divq: Some(PllQDiv::DIV4),
-            divr: Some(PllRDiv::DIV2),
+            divq: Some(PllQDiv::Div4),
+            divr: Some(PllRDiv::Div2),
         });
-        config.rcc.sys = Sysclk::PLL1_R;
+        config.rcc.sys = Sysclk::Pll1R;
         config.rcc.boost = true;
         let mut hsi48 = Hsi48Config::new();
         hsi48.sync_from_usb = true;
         config.rcc.hsi48 = Some(hsi48);
-        config.rcc.mux.clk48sel = rcc::mux::Clk48sel::HSI48;
-        config.rcc.mux.fdcansel = rcc::mux::Fdcansel::PLL1_Q;
+        config.rcc.mux.clk48sel = rcc::mux::Clk48sel::Hsi48;
+        config.rcc.mux.fdcansel = rcc::mux::Fdcansel::Pll1Q;
         let p = embassy_stm32::init(config);
 
         Self::take(p)
@@ -104,7 +104,7 @@ impl Board {
                 tx: None,
             },
             can: channel(),
-            usb: usb::Driver::new(p.USB, Irqs, p.PA12, p.PA11),
+            usb: usb::Driver::new(p.USB, p.PA12, p.PA11, Irqs),
             _can_parts: (p.FDCAN1, None),
         }
     }
@@ -133,7 +133,7 @@ impl Board {
                 tx: Some(Led::new(Output::new(p.PA15, Level::High, Speed::Low), Level::Low)),
             },
             can: channel(),
-            usb: usb::Driver::new(p.USB, Irqs, p.PA12, p.PA11),
+            usb: usb::Driver::new(p.USB, p.PA12, p.PA11, Irqs),
             _can_parts: (p.FDCAN1, Some((rx, tx))),
         }
     }
@@ -186,6 +186,5 @@ pub fn reset_can() {
 /// before jumping to it.
 pub fn map_system_memory() {
     embassy_stm32::pac::RCC.apb2enr().modify(|w| w.set_syscfgen(true));
-    // MEM_MODE 1: system flash.
-    embassy_stm32::pac::SYSCFG.memrmp().modify(|w| w.set_mem_mode(1));
+    embassy_stm32::pac::SYSCFG.memrmp().modify(|w| w.set_mem_mode(embassy_stm32::pac::syscfg::vals::MemMode::SystemFlash));
 }

@@ -73,7 +73,7 @@ impl Board {
         let mut hsi48 = Hsi48Config::new();
         hsi48.sync_from_usb = true;
         config.rcc.hsi48 = Some(hsi48);
-        config.rcc.sys = Sysclk::HSI48;
+        config.rcc.sys = Sysclk::Hsi48;
         let p = embassy_stm32::init(config);
 
         Self::take(p)
@@ -91,7 +91,7 @@ impl Board {
                 tx: None,
             },
             can: channel(),
-            usb: usb::Driver::new(p.USB, Irqs, p.PA12, p.PA11),
+            usb: usb::Driver::new(p.USB, p.PA12, p.PA11, Irqs),
             _can_parts: (can, rx, tx),
         }
     }
@@ -108,7 +108,7 @@ impl Board {
                 tx: None,
             },
             can: channel(),
-            usb: usb::Driver::new(p.USB, Irqs, p.PA12, p.PA11),
+            usb: usb::Driver::new(p.USB, p.PA12, p.PA11, Irqs),
             _can_parts: (can, rx, tx),
         }
     }
@@ -130,7 +130,7 @@ impl Board {
                 tx: Some(Led::new(Output::new(p.PB0, Level::High, Speed::Low), Level::Low)),
             },
             can: channel(),
-            usb: usb::Driver::new(p.USB, Irqs, p.PA12, p.PA11),
+            usb: usb::Driver::new(p.USB, p.PA12, p.PA11, Irqs),
             _can_parts: (can, rx, tx),
         }
     }
@@ -191,5 +191,5 @@ pub fn reset_can() {
 /// bootloader's interrupts would run this firmware's handlers.
 pub fn map_system_memory() {
     embassy_stm32::pac::RCC.apb2enr().modify(|w| w.set_syscfgen(true));
-    embassy_stm32::pac::SYSCFG.cfgr1().modify(|w| w.set_mem_mode(embassy_stm32::pac::syscfg::vals::MemMode::SYSTEM_FLASH));
+    embassy_stm32::pac::SYSCFG.cfgr1().modify(|w| w.set_mem_mode(embassy_stm32::pac::syscfg::vals::MemMode::SystemFlash));
 }

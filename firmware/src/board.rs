@@ -6,8 +6,9 @@
 //! time, chosen by cargo feature.
 //!
 //! The CAN controller is driven by a can-hal backend, `can-hal-bxcan` on the
-//! STM32F0 and `can-hal-fdcan` on the STM32G4; the chip's module does what is
-//! chip-specific: its clocks, its pins, its interrupts and its bootloader.
+//! STM32F0 and `can-hal-fdcan` on the STM32G4 and STM32G5; the chip's module
+//! does what is chip-specific: its clocks, its pins, its interrupts and its
+//! bootloader.
 
 use embassy_stm32::gpio::{Level, Output};
 
@@ -15,13 +16,24 @@ use embassy_stm32::gpio::{Level, Output};
 mod f072;
 #[cfg(feature = "bxcan")]
 pub use f072::*;
-#[cfg(feature = "fdcan")]
+#[cfg(all(feature = "fdcan", not(feature = "g5")))]
 mod g431;
-#[cfg(feature = "fdcan")]
+#[cfg(all(feature = "fdcan", not(feature = "g5")))]
 pub use g431::*;
+#[cfg(feature = "g5")]
+mod g5;
+#[cfg(feature = "g5")]
+pub use g5::*;
 
 /// The boards, of which a build takes exactly one.
-const BOARDS: [bool; 5] = [cfg!(feature = "nucleo-f072rb"), cfg!(feature = "disco-f072b"), cfg!(feature = "sh-c30a"), cfg!(feature = "nucleo-g431kb"), cfg!(feature = "sh-c31a")];
+const BOARDS: [bool; 6] = [
+    cfg!(feature = "nucleo-f072rb"),
+    cfg!(feature = "disco-f072b"),
+    cfg!(feature = "sh-c30a"),
+    cfg!(feature = "nucleo-g431kb"),
+    cfg!(feature = "sh-c31a"),
+    cfg!(feature = "nucleo-g564re"),
+];
 const _: () = {
     let mut count = 0;
     let mut i = 0;

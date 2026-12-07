@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 # cargo-deny policy: permissive licences only, RustSec advisories, and
-# dependencies from crates.io or our own GitHub organisation.
+# dependencies from crates.io, our own GitHub organisation or embassy's
+# repositories.
 [graph]
 all-features = true
 
@@ -24,6 +25,7 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "0BSD",
     "ISC",
     "Unicode-3.0",
     "Zlib",
@@ -39,6 +41,9 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Embassy from its main branch, until embassy-stm32 is released with the
+# STM32G5; it takes its chip data and unitrait by git too.
+allow-git = ["https://github.com/embassy-rs/embassy", "https://github.com/embassy-rs/stm32-data-generated", "https://github.com/embassy-rs/unitrait"]
 
 [sources.allow-org]
 github = ["aeolionics-rs"]

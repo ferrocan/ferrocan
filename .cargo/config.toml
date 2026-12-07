@@ -21,16 +21,25 @@ clippy-nucleo-g431kb = "clippy -p ferrocan --target thumbv7em-none-eabihf --feat
 # The SH-C31A: dfu-util over USB (README), or SWD on its H1 header.
 build-sh-c31a = "build -p ferrocan --release --target thumbv7em-none-eabihf --features sh-c31a"
 clippy-sh-c31a = "clippy -p ferrocan --target thumbv7em-none-eabihf --features sh-c31a"
+build-nucleo-g564re = "build -p ferrocan --target thumbv8m.main-none-eabihf --features nucleo-g564re"
+run-nucleo-g564re = ["run", "--config", "env.PROBE_RS_PROBE='0483:3754'", "-p", "ferrocan", "--target", "thumbv8m.main-none-eabihf", "--features", "nucleo-g564re"]
+clippy-nucleo-g564re = "clippy -p ferrocan --target thumbv8m.main-none-eabihf --features nucleo-g564re"
 
 # Flash with probe-rs through the board's on-board ST-LINK, which each run
 # alias names (PROBE_RS_PROBE: the Nucleo's V2-1 is 0483:374b, the
-# Discovery's V2 0483:3748), so that other probes on the bench are left alone.
+# Discovery's V2 0483:3748, the G564RE's V3 0483:3754), so that other probes
+# on the bench are left alone.
 [target.thumbv6m-none-eabi]
 runner = "probe-rs run --chip STM32F072RB"
 
 # The G431 sleeps in the executor's idle, where the probe can't attach.
 [target.thumbv7em-none-eabihf]
 runner = "probe-rs run --chip STM32G431KB --connect-under-reset"
+
+# The G5 needs a probe-rs that knows it (from git, as of 2026-12), and sleeps
+# in the executor's idle as the G431 does.
+[target."thumbv8m.main-none-eabihf"]
+runner = "probe-rs run --chip STM32G564RE --connect-under-reset"
 
 [env]
 DEFMT_LOG = "debug"

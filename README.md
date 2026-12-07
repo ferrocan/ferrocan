@@ -102,9 +102,11 @@ Limits:
   should need no driver and candleLight tools should find it. The
   descriptors read correctly, but this hasn't been tried on Windows yet.
 
-ST's NUCLEO-F072RB, 32F072BDISCOVERY (through its USB USER connector) and
-NUCLEO-G431KB (no USB or CAN pins: a start-up check under a probe) are
-supported for development.
+ST's NUCLEO-F072RB, 32F072BDISCOVERY (through its USB USER connector),
+NUCLEO-G431KB (no USB or CAN pins: a start-up check under a probe) and
+NUCLEO-G564RE (STM32G5, FDCAN: USB on CN13, CAN FD through its transceiver
+on CN18) are supported for development. The G564RE needs a probe-rs recent
+enough to know the STM32G5 (from its git repository, as of December 2026).
 
 # Building
 

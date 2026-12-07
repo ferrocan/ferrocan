@@ -613,7 +613,7 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
         let room = running && !shared.command.signaled() && shared.aborts.lock(|asked| asked.borrow().ids) == 0 && pending.iter().any(Option::is_none);
         let reading = room || out.is_partial();
         let packet = out.packet();
-        let read = async { if reading { ep_out.read(packet).await } else { never::<Result<usize, EndpointError>>().await } };
+        let read = async { if reading { ep_out.read_transfer(packet).await } else { never::<Result<usize, EndpointError>>().await } };
         // `select4` takes the first future that is ready, in this order.
         // Commands, aborts and the recovery timer come first: they are rare,
         // and must not wait behind the controller's events, which can come
@@ -633,6 +633,7 @@ pub async fn bridge<C: Channel>(can: &mut C, ep_in: &mut impl EndpointIn, ep_out
                 ep_out.wait_enabled().await;
             }
             Either4::Third(Err(EndpointError::BufferOverflow)) => warn!("gs_usb: OUT transfer too long"),
+            Either4::Third(Err(e)) => warn!("gs_usb: OUT transfer failed: {}", e),
             Either4::Fourth(event) => match event {
                 Event::Received(received) if running => {
                     let mut host = from_frame(received.frame(), ECHO_ID_RX);
@@ -766,7 +767,7 @@ impl OutTransfer {
 fn discard_out(ep_out: &mut impl EndpointOut, out: &mut OutTransfer) {
     *out = OutTransfer::new();
     let mut packet = [0u8; PACKET];
-    while let Poll::Ready(Ok(len)) = poll_once(ep_out.read(&mut packet)) {
+    while let Poll::Ready(Ok(len)) = poll_once(ep_out.read_transfer(&mut packet)) {
         debug!("gs_usb: discarded {} bytes the host sent before", len);
     }
 }
@@ -1030,14 +1031,8 @@ fn abort<C: Channel>(can: &mut C, pending: &[Option<Pending>; 3], aborts: &mut A
 /// Sends `bytes` to the host as one transfer: full packets, then the rest,
 /// or a zero-length packet if it ends on a packet's boundary.
 async fn write(ep_in: &mut impl EndpointIn, bytes: &[u8]) {
-    let mut packets = bytes.chunks(PACKET);
-    let ends_full = bytes.len().is_multiple_of(PACKET);
-    let zlp: &[u8] = &[];
-    for packet in packets.by_ref().chain(ends_full.then_some(zlp)) {
-        if let Err(e) = ep_in.write(packet).await {
-            warn!("gs_usb: IN transfer failed: {}", defmt::Debug2Format(&e));
-            return;
-        }
+    if let Err(e) = ep_in.write_transfer(bytes, true).await {
+        warn!("gs_usb: IN transfer failed: {}", e);
     }
 }
 

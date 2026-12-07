@@ -10,7 +10,9 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # embassy-main: embassy from git, until embassy-stm32 is released with
+    # the STM32G5; drop it when the branch is merged.
+    branches: [main, embassy-main]
 
 permissions:
   contents: read
@@ -25,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board: [sh-c30a, sh-c31a, nucleo-f072rb, disco-f072b, nucleo-g431kb]
+        board: [sh-c30a, sh-c31a, nucleo-f072rb, disco-f072b, nucleo-g431kb, nucleo-g564re]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install

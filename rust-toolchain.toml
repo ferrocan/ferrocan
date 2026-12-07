@@ -7,4 +7,4 @@
 channel = "1.100.0"
 profile = "minimal"
 components = ["rustfmt", "clippy", "llvm-tools"]
-targets = ["thumbv6m-none-eabi", "thumbv7em-none-eabihf"]
+targets = ["thumbv6m-none-eabi", "thumbv7em-none-eabihf", "thumbv8m.main-none-eabihf"]

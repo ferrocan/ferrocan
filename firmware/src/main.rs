@@ -18,9 +18,9 @@ use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_time::{Duration, Ticker, Timer};
-use embassy_usb::Builder;
 use embassy_usb::driver::{Direction, EndpointAddress};
 use embassy_usb::msos::{self, windows_version};
+use embassy_usb::{Builder, EndpointOptions};
 use ferrocan::board::{Board, CanChannel, Leds};
 use ferrocan::dfu::{self, Dfu};
 use ferrocan::gs_usb::{self, Control, MAX_PACKET, SHARED, Shared};
@@ -77,8 +77,10 @@ async fn main(_spawner: Spawner) {
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xFF, 0xFF, 0xFF, None);
     // EP1 IN and EP2 OUT, as candleLight has them and older kernels expect.
-    let mut ep_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(1, Direction::In)), MAX_PACKET);
-    let mut ep_out = alt.endpoint_bulk_out(Some(EndpointAddress::from_parts(2, Direction::Out)), MAX_PACKET);
+    let mut options = EndpointOptions::new();
+    options.max_packet_size = Some(MAX_PACKET);
+    let mut ep_in = alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(1, Direction::In)), options);
+    let mut ep_out = alt.endpoint_bulk_out(Some(EndpointAddress::from_parts(2, Direction::Out)), options);
     drop(function);
 
     // Interface 1, DFU runtime: `dfu-util -e` restarts in the ROM bootloader.
