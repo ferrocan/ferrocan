@@ -48,7 +48,7 @@ panic-dfu = []
 [dependencies]
 # Our libraries, from GitHub; Cargo.lock pins the commits. To build against
 # local checkouts, patch them in .cargo/local.toml (see the README).
-can-hal = { version = "0.4.3", git = "https://github.com/aeolionics-rs/can-hal-rs", branch = "aeolionics", package = "can-hal-rs", default-features = false, features = ["async"] }
+can-hal = { version = "0.5", git = "https://github.com/aeolionics-rs/can-hal-rs", branch = "aeolionics", package = "can-hal-rs", default-features = false, features = ["async"] }
 can-hal-bxcan = { git = "https://github.com/aeolionics-rs/can-hal-embedded", branch = "main", features = ["defmt"], optional = true }
 can-hal-fdcan = { git = "https://github.com/aeolionics-rs/can-hal-embedded", branch = "main", features = ["defmt"], optional = true }
 gs_usb_protocol = { git = "https://github.com/aeolionics-rs/can_usb_rs", branch = "main" }
