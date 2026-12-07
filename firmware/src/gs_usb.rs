@@ -409,8 +409,10 @@ impl Level {
         match state {
             BusState::BusOff => Self::BusOff,
             BusState::ErrorPassive => Self::Passive,
-            BusState::ErrorActive if warning => Self::Warning,
-            BusState::ErrorActive => Self::Active,
+            BusState::ErrorWarning => Self::Warning,
+            // Error active, or a state can-hal adds later: the counters say.
+            _ if warning => Self::Warning,
+            _ => Self::Active,
         }
     }
 
