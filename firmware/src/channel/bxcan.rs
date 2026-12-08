@@ -4,7 +4,7 @@
 
 //! [`Channel`] for `can-hal-bxcan`: classic CAN only.
 
-use can_hal::{AsyncReceiveEvents, BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Frame, Recover, Statistics, Timestamped, TransmitId, TryTransmitError};
+use can_hal::{AsyncReceiveEvents, BusState, BusStatus, ConfirmedTransmit, ErrorCounters, Event, Frame, Statistics, Timestamped, TransmitId, TryTransmitError};
 use can_hal_bxcan::{BitTiming, Can, Config};
 use embassy_time::Instant;
 
@@ -47,7 +47,6 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
                 }
                 Event::Transmitted { id, outcome } => Event::Transmitted { id, outcome },
                 Event::BusStateChanged(state) => Event::BusStateChanged(state),
-                Event::ErrorWarning(level) => Event::ErrorWarning(level),
                 Event::BusError(kind) => Event::BusError(kind),
                 // A kind of event this firmware doesn't know yet.
                 _ => continue,
@@ -84,7 +83,7 @@ impl<const N: usize> Channel for Can<EmbassyClock, N> {
     }
 
     fn recover(&mut self) -> Result<(), Fault> {
-        Recover::recover(self).map_err(|_| Fault::Controller)
+        Can::recover(self).map_err(|_| Fault::Controller)
     }
 
     fn bus_state(&self) -> BusState {
