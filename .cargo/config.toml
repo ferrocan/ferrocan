@@ -13,14 +13,15 @@ build-disco-f072b = "build -p ferrocan --target thumbv6m-none-eabi --features di
 run-disco-f072b = ["run", "--config", "env.PROBE_RS_PROBE='0483:3748'", "-p", "ferrocan", "--target", "thumbv6m-none-eabi", "--features", "disco-f072b"]
 clippy-disco-f072b = "clippy -p ferrocan --target thumbv6m-none-eabi --features disco-f072b"
 # The SH-C30A has no debug probe: flash it over USB with dfu-util (README).
-build-sh-c30a = "build -p ferrocan --release --target thumbv6m-none-eabi --features sh-c30a"
-clippy-sh-c30a = "clippy -p ferrocan --target thumbv6m-none-eabi --features sh-c30a"
+# The DSD adapters' images log nothing (see `[env]` below).
+build-sh-c30a = ["build", "--config", "env.DEFMT_LOG='off'", "-p", "ferrocan", "--release", "--target", "thumbv6m-none-eabi", "--features", "sh-c30a"]
+clippy-sh-c30a = ["clippy", "--config", "env.DEFMT_LOG='off'", "-p", "ferrocan", "--target", "thumbv6m-none-eabi", "--features", "sh-c30a"]
 build-nucleo-g431kb = "build -p ferrocan --target thumbv7em-none-eabihf --features nucleo-g431kb"
 run-nucleo-g431kb = ["run", "--config", "env.PROBE_RS_PROBE='0483:374e'", "-p", "ferrocan", "--target", "thumbv7em-none-eabihf", "--features", "nucleo-g431kb"]
 clippy-nucleo-g431kb = "clippy -p ferrocan --target thumbv7em-none-eabihf --features nucleo-g431kb"
 # The SH-C31A: dfu-util over USB (README), or SWD on its H1 header.
-build-sh-c31a = "build -p ferrocan --release --target thumbv7em-none-eabihf --features sh-c31a"
-clippy-sh-c31a = "clippy -p ferrocan --target thumbv7em-none-eabihf --features sh-c31a"
+build-sh-c31a = ["build", "--config", "env.DEFMT_LOG='off'", "-p", "ferrocan", "--release", "--target", "thumbv7em-none-eabihf", "--features", "sh-c31a"]
+clippy-sh-c31a = ["clippy", "--config", "env.DEFMT_LOG='off'", "-p", "ferrocan", "--target", "thumbv7em-none-eabihf", "--features", "sh-c31a"]
 build-nucleo-g564re = "build -p ferrocan --target thumbv8m.main-none-eabihf --features nucleo-g564re"
 run-nucleo-g564re = ["run", "--config", "env.PROBE_RS_PROBE='0483:3754'", "-p", "ferrocan", "--target", "thumbv8m.main-none-eabihf", "--features", "nucleo-g564re"]
 clippy-nucleo-g564re = "clippy -p ferrocan --target thumbv8m.main-none-eabihf --features nucleo-g564re"
@@ -41,5 +42,11 @@ runner = "probe-rs run --chip STM32G431KB --connect-under-reset"
 [target."thumbv8m.main-none-eabihf"]
 runner = "probe-rs run --chip STM32G564RE --connect-under-reset"
 
+# The development boards log at debug through their on-board probe. The DSD
+# adapters have none, so their aliases and scripts/release.sh build them with
+# logging off, which also keeps the SH-C31A inside its 64 KB. To log on one
+# through a probe on its SWD header, set DEFMT_LOG in the environment for its
+# build alias, which it overrides; on the SH-C31A only a narrow filter fits
+# (one module, and not every module).
 [env]
 DEFMT_LOG = "debug"

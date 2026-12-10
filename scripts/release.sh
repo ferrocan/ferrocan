@@ -36,6 +36,11 @@ sep=$(printf '\037')
 CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$root=/ferrocan$sep--remap-path-prefix=$cargo_home=/cargo$sep--remap-path-prefix=$sysroot=/rustc"
 export CARGO_ENCODED_RUSTFLAGS
 
+# The adapters have no debug probe, so nobody could read their logs: build
+# them with logging off, whatever the environment or .cargo/config.toml says.
+DEFMT_LOG=off
+export DEFMT_LOG
+
 host=$(rustc -vV | sed -n 's/^host: //p')
 tools=$sysroot/lib/rustlib/$host/bin
 
